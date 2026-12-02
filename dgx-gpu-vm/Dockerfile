@@ -38,7 +38,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 RUN python3 -m pip install --no-cache-dir \
     --index-url https://download.pytorch.org/whl/cu130 \
-    torch==2.9.1+cu130 torchaudio==2.9.1+cu130 torchvision==0.24.1+cu130
+    torch==2.9.1+cu130 torchaudio==2.9.1 torchvision==0.24.1
 
 # ==========================================
 # Runtime Stage: Python & PyTorch Backend
