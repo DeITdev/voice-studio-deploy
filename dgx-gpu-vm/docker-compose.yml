@@ -47,6 +47,8 @@ services:
       - OMNIVOICE_ALLOWED_ORIGINS=${OMNIVOICE_ALLOWED_ORIGINS:-}
       # Optional: comma-separated extra hostnames (or * behind a trusted reverse proxy)
       - OMNIVOICE_ALLOWED_HOSTS=${OMNIVOICE_ALLOWED_HOSTS:-*}
+      # Optional: comma-separated host:port or host:* values allowed for /mcp/
+      - OMNIVOICE_MCP_ALLOWED_HOSTS=${OMNIVOICE_MCP_ALLOWED_HOSTS:-}
       # Optional: disable opt-in product analytics completely
       - OMNIVOICE_ANALYTICS_DISABLED=${OMNIVOICE_ANALYTICS_DISABLED:-1}
 
