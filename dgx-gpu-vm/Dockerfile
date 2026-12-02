@@ -59,6 +59,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     ffmpeg \
     libsndfile1 \
+    libportaudio2 \
+    sox \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
@@ -74,8 +76,13 @@ COPY deploy/uv-overrides.txt ./deploy/uv-overrides.txt
 COPY omnivoice/ ./omnivoice/
 
 RUN CONSTRAINTS_FILE="deploy/torch-constraints.txt"; \
-    if [ "$(uname -m)" = "aarch64" ]; then CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; fi; \
+    EXTRA_IDX=""; \
+    if [ "$(uname -m)" = "aarch64" ]; then \
+        CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; \
+        EXTRA_IDX="--extra-index-url https://download.pytorch.org/whl/cu130"; \
+    fi; \
     uv pip install --python "$(command -v python3)" --no-cache \
+        $EXTRA_IDX \
         --constraint "$CONSTRAINTS_FILE" \
         --override deploy/uv-overrides.txt .
 
@@ -83,18 +90,24 @@ RUN CONSTRAINTS_FILE="deploy/torch-constraints.txt"; \
 # All packages preserve the base PyTorch CUDA build via constraints / --no-deps.
 RUN set -e; \
     CONSTRAINTS_FILE="deploy/torch-constraints.txt"; \
-    if [ "$(uname -m)" = "aarch64" ]; then CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; fi; \
+    EXTRA_IDX=""; \
+    if [ "$(uname -m)" = "aarch64" ]; then \
+        CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; \
+        EXTRA_IDX="--extra-index-url https://download.pytorch.org/whl/cu130"; \
+    fi; \
     uv pip install --python "$(command -v python3)" --no-cache \
+        $EXTRA_IDX \
         --constraint "$CONSTRAINTS_FILE" \
         --override deploy/uv-overrides.txt \
-        moonshine-voice funasr sherpa-onnx openai supertonic pocket-tts; \
+        moonshine-voice funasr "supertonic==1.3.1" "pocket-tts==2.1.0"; \
     uv pip install --python "$(command -v python3)" --no-cache --no-deps \
         "nemo-toolkit==2.2.1" "voxcpm>=2.0.3" \
         openai-whisper conformer hyperpyyaml wetextprocessing; \
     uv pip install --python "$(command -v python3)" --no-cache \
+        $EXTRA_IDX \
         --constraint "$CONSTRAINTS_FILE" \
         --override deploy/uv-overrides.txt \
-        "lightning==2.4.0" lhotse onnx fiddle datasets \
+        lhotse onnx fiddle datasets \
         ruamel.yaml wget text-unidecode editdistance jiwer inflect \
         sacrebleu sacremoses marshmallow sentencepiece sox braceexpand
 
@@ -132,12 +145,12 @@ RUN set -e; \
     curl -fsSL https://github.com/netease-youdao/Confucius4-TTS/archive/refs/heads/main.tar.gz \
         | tar -xz --strip-components=1 -C /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS; \
     uv venv --system-site-packages /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS/.venv; \
-    # 5. indextts2 (venv + editable package only; skips 6 GB weight download)
+    # 5. indextts2 (venv + .pth to avoid requires-python<3.12 metadata error; skips 6 GB weights)
     curl -fsSL https://github.com/index-tts/index-tts/archive/refs/heads/main.tar.gz \
         | tar -xz --strip-components=1 -C /opt/voicestudio-engines/indextts2/index-tts; \
     uv venv --system-site-packages /opt/voicestudio-engines/indextts2/index-tts/.venv; \
-    uv pip install --python /opt/voicestudio-engines/indextts2/index-tts/.venv/bin/python --no-cache --no-deps \
-        -e /opt/voicestudio-engines/indextts2/index-tts
+    INDEXTTS_SITE="$(/opt/voicestudio-engines/indextts2/index-tts/.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"; \
+    printf "/opt/voicestudio-engines/indextts2/index-tts\n" > "${INDEXTTS_SITE}/indextts_local.pth"
 
 ENV OMNIVOICE_DOTS_TTS_DIR=/opt/voicestudio-engines/dots-tts/dots.tts \
     OMNIVOICE_MOSS_TTS_V15_DIR=/opt/voicestudio-engines/moss-tts-v15/MOSS-TTS \
