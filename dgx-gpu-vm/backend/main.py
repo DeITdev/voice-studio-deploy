@@ -2047,15 +2047,27 @@ _health_device_thread: threading.Thread | None = None
 
 
 def _probe_health_device() -> str:
-    """Name the compute device. Blocking: imports torch and may initialise the
-    CUDA driver, which can take seconds and stall behind a busy GPU."""
+    """Name the effective compute device. Blocking: imports torch and may
+    initialise the CUDA driver, which can take seconds and stall behind a busy GPU.
+
+    Uses ``get_best_device()`` so ``/health`` reports honestly if PyTorch fell
+    back to CPU on an unsupported GPU architecture instead of claiming CUDA.
+    """
     import torch
 
-    if torch.cuda.is_available():
+    try:
+        from services.model_manager import get_best_device
+        best = str(get_best_device())
+    except Exception:
+        best = "cuda" if torch.cuda.is_available() else (
+            "mps" if hasattr(torch.backends, "mps") and torch.backends.mps.is_available() else "cpu"
+        )
+
+    if best.startswith("cuda") and torch.cuda.is_available():
         return f"cuda ({torch.cuda.get_device_name(0)})"
-    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
+    if best == "cpu" and torch.cuda.is_available():
+        return f"cpu (cuda fallback: {torch.cuda.get_device_name(0)})"
+    return best
 
 
 def _resolve_health_device() -> None:

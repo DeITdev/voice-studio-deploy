@@ -49,6 +49,10 @@ services:
       - OMNIVOICE_ALLOWED_HOSTS=${OMNIVOICE_ALLOWED_HOSTS:-*}
       # Optional: comma-separated host:port or host:* values allowed for /mcp/
       - OMNIVOICE_MCP_ALLOWED_HOSTS=${OMNIVOICE_MCP_ALLOWED_HOSTS:-}
+      # Optional: override ASR backend (blank = auto-detects pytorch-whisper on ARM64 CUDA)
+      - OMNIVOICE_ASR_BACKEND=${OMNIVOICE_ASR_BACKEND:-}
+      # Optional: enable high-precision TF32/FP32 matmul on Blackwell GB10
+      - TORCH_FLOAT32_MATMUL_PRECISION=${TORCH_FLOAT32_MATMUL_PRECISION:-high}
       # Optional: disable opt-in product analytics completely
       - OMNIVOICE_ANALYTICS_DISABLED=${OMNIVOICE_ANALYTICS_DISABLED:-1}
 

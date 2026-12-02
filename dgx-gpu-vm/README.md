@@ -21,10 +21,20 @@ This folder is **100% self-contained** and runs the **VoiceStudio (`debpalash/vo
    docker compose up -d --build
    ```
 
-> **Note for NVIDIA DGX Spark (`linux/arm64` / GB10):**
-> The `Dockerfile` automatically detects `TARGETARCH=arm64` and builds the official `cuda-arm64-base` stage (`ubuntu:24.04` + PyTorch 2.8.0 `cu129` wheels). On `aarch64`, use `pytorch-whisper` for GPU ASR transcription (since NVIDIA does not publish `aarch64` cuDNN 8 wheels for CTranslate2).
+> **Note for NVIDIA DGX Spark (`linux/arm64` / GB10 `sm_121`):**
+> The `Dockerfile` automatically detects `TARGETARCH=arm64` and builds `cuda-arm64-base` (`ubuntu:24.04` + PyTorch 2.9.1 `cu130` wheels) for native Blackwell GB10 (`sm_121` / CUDA 13.0) acceleration. On `aarch64`, ASR auto-detects `pytorch-whisper` for GPU transcription (since NVIDIA does not publish `aarch64` cuDNN 8 wheels for CTranslate2).
+>
+> All Linux ARM64 + CUDA compatible TTS (`11`) and ASR (`8`) engine runtimes/venvs are pre-baked under `/opt/voicestudio-engines` without downloading model weights.
 
-## Verify GPU & Health Status
+## Verify GPU, Telemetry & Test Engine (Zero Weight Downloads)
+
+Run the bundled verification script inside the container to confirm native GB10 CUDA execution, live GPU telemetry, and **Test engine** (`GET /engines/{id}/health`) across all compatible TTS and ASR engines without downloading model weights:
+
+```bash
+docker exec voicestudio-dgx-backend python3 /app/scripts/verify_dgx_engines.py
+```
+
+You can also check `/health` directly:
 
 ```bash
 curl http://localhost:3900/health
@@ -34,7 +44,7 @@ Expected response once startup completes:
 ```json
 {
   "status": "ok",
-  "device": "cuda",
+  "device": "cuda (NVIDIA GB10)",
   "version": "0.5.7"
 }
 ```

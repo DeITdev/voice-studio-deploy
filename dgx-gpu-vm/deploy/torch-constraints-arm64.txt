@@ -1,0 +1,6 @@
+# Torch stack pins for linux/arm64 (NVIDIA DGX Spark GB10 sm_121 / CUDA 13.0).
+# Keeps `uv pip install` aligned with the `cu130` wheels installed in
+# `cuda-arm64-base` without downgrading or clobbering CUDA 13.0 support.
+torch==2.9.1
+torchaudio==2.9.1
+torchvision==0.24.1

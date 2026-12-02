@@ -3,7 +3,7 @@
 # Based on official debpalash/voicestudio deploy/Dockerfile
 # Runs ONLY the FastAPI Model & Inference Server (port 3900)
 # Automatically selects:
-#   - linux/arm64 (NVIDIA DGX Spark GB10 / GH200 / GB200) -> cuda-arm64-base (Ubuntu 24.04 + PyTorch 2.8.0 cu129)
+#   - linux/arm64 (NVIDIA DGX Spark GB10 / GH200 / GB200) -> cuda-arm64-base (Ubuntu 24.04 + PyTorch 2.9.1 cu130)
 #   - linux/amd64 (x86_64 NVIDIA CUDA GPUs)               -> cuda-amd64-base (pytorch:2.8.0-cuda12.8-cudnn9-runtime)
 # ============================================================
 
@@ -18,13 +18,16 @@ FROM pytorch/pytorch:2.8.0-cuda12.8-cudnn9-runtime AS cuda-amd64-base
 # ==========================================
 # arm64 NVIDIA CUDA base (NVIDIA DGX Spark / GB10, GH200, GB200)
 # ==========================================
-# PyTorch's cu128 index has no aarch64 2.8.0 build; cu129 has all three wheels
-# for cp312 and bundles CUDA + cuDNN 9 libraries natively for linux/arm64.
+# NVIDIA GB10 (DGX Spark) is Blackwell compute capability sm_121 and runs on
+# CUDA 13.0+. PyTorch's cu130 index ships official linux/aarch64 wheels with
+# native sm_121 + cuDNN 9 support so TTS/STT kernels stay on GPU instead of
+# falling back to CPU.
 FROM ubuntu:24.04 AS cuda-arm64-base
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     NVIDIA_VISIBLE_DEVICES=all \
-    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    TORCH_FLOAT32_MATMUL_PRECISION=high
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-dev \
@@ -34,8 +37,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libopus-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN python3 -m pip install --no-cache-dir \
-    --index-url https://download.pytorch.org/whl/cu129 \
-    torch==2.8.0+cu129 torchaudio==2.8.0 torchvision==0.23.0
+    --index-url https://download.pytorch.org/whl/cu130 \
+    torch==2.9.1+cu130 torchaudio==2.9.1+cu130 torchvision==0.24.1+cu130
 
 # ==========================================
 # Runtime Stage: Python & PyTorch Backend
@@ -66,12 +69,80 @@ RUN python3 -m pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock README.md ./
 COPY deploy/torch-constraints.txt ./deploy/torch-constraints.txt
+COPY deploy/torch-constraints-arm64.txt ./deploy/torch-constraints-arm64.txt
 COPY deploy/uv-overrides.txt ./deploy/uv-overrides.txt
 COPY omnivoice/ ./omnivoice/
 
-RUN uv pip install --python "$(command -v python3)" --no-cache \
-    --constraint deploy/torch-constraints.txt \
-    --override deploy/uv-overrides.txt .
+RUN CONSTRAINTS_FILE="deploy/torch-constraints.txt"; \
+    if [ "$(uname -m)" = "aarch64" ]; then CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; fi; \
+    uv pip install --python "$(command -v python3)" --no-cache \
+        --constraint "$CONSTRAINTS_FILE" \
+        --override deploy/uv-overrides.txt .
+
+# Pre-install Linux ARM64/CUDA-compatible optional ASR & TTS runtimes (zero model weights downloaded).
+# All packages preserve the base PyTorch CUDA build via constraints / --no-deps.
+RUN set -e; \
+    CONSTRAINTS_FILE="deploy/torch-constraints.txt"; \
+    if [ "$(uname -m)" = "aarch64" ]; then CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; fi; \
+    uv pip install --python "$(command -v python3)" --no-cache \
+        --constraint "$CONSTRAINTS_FILE" \
+        --override deploy/uv-overrides.txt \
+        moonshine-voice funasr sherpa-onnx openai supertonic pocket-tts; \
+    uv pip install --python "$(command -v python3)" --no-cache --no-deps \
+        "nemo-toolkit==2.2.1" "voxcpm>=2.0.3" \
+        openai-whisper conformer hyperpyyaml wetextprocessing; \
+    uv pip install --python "$(command -v python3)" --no-cache \
+        --constraint "$CONSTRAINTS_FILE" \
+        --override deploy/uv-overrides.txt \
+        "lightning==2.4.0" lhotse onnx fiddle datasets \
+        ruamel.yaml wget text-unidecode editdistance jiwer inflect \
+        sacrebleu sacremoses marshmallow sentencepiece sox braceexpand
+
+# Pre-create source checkouts and --system-site-packages sidecar venvs outside /app/omnivoice_data
+# so host bind mounts never shadow them and no multi-GB model weights are downloaded at build time.
+RUN set -e; \
+    mkdir -p /opt/voicestudio-engines/cosyvoice/CosyVoice \
+             /opt/voicestudio-engines/dots-tts/dots.tts \
+             /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS \
+             /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS \
+             /opt/voicestudio-engines/indextts2/index-tts; \
+    # 1. CosyVoice (in-process via .pth)
+    curl -fsSL https://github.com/FunAudioLLM/CosyVoice/archive/refs/heads/main.tar.gz \
+        | tar -xz --strip-components=1 -C /opt/voicestudio-engines/cosyvoice/CosyVoice; \
+    SITE_DIR="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"; \
+    printf "/opt/voicestudio-engines/cosyvoice/CosyVoice\n/opt/voicestudio-engines/cosyvoice/CosyVoice/third_party/Matcha-TTS\n" \
+        > "${SITE_DIR}/cosyvoice_local.pth"; \
+    # 2. dots-tts (isolated transformers==4.57.6, inherits system CUDA PyTorch)
+    curl -fsSL https://github.com/rednote-hilab/dots.tts/archive/refs/heads/main.tar.gz \
+        | tar -xz --strip-components=1 -C /opt/voicestudio-engines/dots-tts/dots.tts; \
+    uv venv --system-site-packages /opt/voicestudio-engines/dots-tts/dots.tts/.venv; \
+    uv pip install --python /opt/voicestudio-engines/dots-tts/dots.tts/.venv/bin/python --no-cache --no-deps \
+        -e /opt/voicestudio-engines/dots-tts/dots.tts; \
+    uv pip install --python /opt/voicestudio-engines/dots-tts/dots.tts/.venv/bin/python --no-cache --no-deps \
+        "transformers==4.57.6"; \
+    # 3. moss-tts-v15 (isolated transformers==5.0.0, inherits system CUDA PyTorch)
+    curl -fsSL https://github.com/OpenMOSS/MOSS-TTS/archive/refs/heads/main.tar.gz \
+        | tar -xz --strip-components=1 -C /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS; \
+    uv venv --system-site-packages /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv; \
+    uv pip install --python /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv/bin/python --no-cache --no-deps \
+        -e /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS; \
+    uv pip install --python /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv/bin/python --no-cache --no-deps \
+        "transformers==5.0.0"; \
+    # 4. confucius4-tts (inherits system CUDA PyTorch)
+    curl -fsSL https://github.com/netease-youdao/Confucius4-TTS/archive/refs/heads/main.tar.gz \
+        | tar -xz --strip-components=1 -C /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS; \
+    uv venv --system-site-packages /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS/.venv; \
+    # 5. indextts2 (venv + editable package only; skips 6 GB weight download)
+    curl -fsSL https://github.com/index-tts/index-tts/archive/refs/heads/main.tar.gz \
+        | tar -xz --strip-components=1 -C /opt/voicestudio-engines/indextts2/index-tts; \
+    uv venv --system-site-packages /opt/voicestudio-engines/indextts2/index-tts/.venv; \
+    uv pip install --python /opt/voicestudio-engines/indextts2/index-tts/.venv/bin/python --no-cache --no-deps \
+        -e /opt/voicestudio-engines/indextts2/index-tts
+
+ENV OMNIVOICE_DOTS_TTS_DIR=/opt/voicestudio-engines/dots-tts/dots.tts \
+    OMNIVOICE_MOSS_TTS_V15_DIR=/opt/voicestudio-engines/moss-tts-v15/MOSS-TTS \
+    OMNIVOICE_CONFUCIUS4_TTS_DIR=/opt/voicestudio-engines/confucius4-tts/Confucius4-TTS \
+    OMNIVOICE_INDEXTTS_DIR=/opt/voicestudio-engines/indextts2/index-tts
 
 # Guard: verify security overrides from deploy/uv-overrides.txt
 RUN python3 -c "from importlib.metadata import version; from packaging.requirements import Requirement; \
@@ -103,6 +174,7 @@ RUN if [ "$GPU_FLAVOR" = "cuda" ] && [ "$(uname -m)" != "aarch64" ]; then \
 
 COPY backend/ ./backend/
 COPY config/ ./config/
+COPY scripts/ ./scripts/
 COPY alembic.ini ./
 
 EXPOSE 3900

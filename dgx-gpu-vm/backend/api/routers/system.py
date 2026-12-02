@@ -216,8 +216,24 @@ def _disk_free_gb() -> float:
         return 0.0
 
 
-def _nvidia_live_stats() -> tuple[float, float, float] | None:
-    """Return GPU%, used VRAM GiB, total VRAM GiB without an optional Python dependency."""
+def _parse_nvidia_smi_float(raw: str) -> float | None:
+    """Parse one nvidia-smi CSV field; unified-memory GPUs (e.g. GB10) emit [N/A]."""
+    cleaned = raw.strip()
+    if not cleaned or cleaned.upper() in {"N/A", "[N/A]", "[NOT SUPPORTED]", "NOT SUPPORTED"}:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _nvidia_live_stats() -> tuple[float | None, float | None, float | None] | None:
+    """Return (GPU%, used VRAM GiB, total VRAM GiB) without an optional Python dependency.
+
+    Each field is parsed independently so unified-memory NVIDIA GPUs (such as
+    DGX Spark GB10, where memory.used/memory.total report ``[N/A]``) still
+    surface live GPU utilization instead of dropping all telemetry.
+    """
     executable = find_nvidia_smi()
     if not executable:
         return None
@@ -240,11 +256,22 @@ def _nvidia_live_stats() -> tuple[float, float, float] | None:
         )
         if result.returncode != 0:
             return None
-        values = [float(value.strip()) for value in (result.stdout or "").splitlines()[0].split(",")]
-        if len(values) != 3:
+        lines = [line for line in (result.stdout or "").splitlines() if line.strip()]
+        if not lines:
             return None
-        utilization, used_mib, total_mib = values
-        return utilization, used_mib / 1024, total_mib / 1024
+        parts = lines[0].split(",")
+        if len(parts) != 3:
+            return None
+        utilization = _parse_nvidia_smi_float(parts[0])
+        used_mib = _parse_nvidia_smi_float(parts[1])
+        total_mib = _parse_nvidia_smi_float(parts[2])
+        if utilization is None and used_mib is None and total_mib is None:
+            return None
+        return (
+            utilization,
+            (used_mib / 1024) if used_mib is not None else None,
+            (total_mib / 1024) if total_mib is not None else None,
+        )
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
 
@@ -864,7 +891,11 @@ def get_sys_info():
             elif alloc:
                 vram = alloc() / (1024**3)
         elif backend is not None:
-            vram = backend.memory_allocated() / (1024**3)
+            alloc_fn = getattr(backend, "memory_allocated", None)
+            reserved_fn = getattr(backend, "memory_reserved", None)
+            allocated_bytes = float(alloc_fn()) if callable(alloc_fn) else 0.0
+            reserved_bytes = float(reserved_fn()) if callable(reserved_fn) else 0.0
+            vram = max(allocated_bytes, reserved_bytes) / (1024**3)
             total_vram = float(
                 getattr(backend.get_device_properties(backend.current_device()), "total_memory", 0.0)
             ) / (1024**3)
@@ -877,8 +908,18 @@ def get_sys_info():
     gpu_utilization = None
     nvidia_stats = _nvidia_live_stats() if _is_cuda else None
     if nvidia_stats:
-        gpu_utilization, vram, total_vram = nvidia_stats
-        gpu_active = gpu_active or gpu_utilization > 0 or vram > 0.01
+        nv_util, nv_vram, nv_total = nvidia_stats
+        if nv_util is not None:
+            gpu_utilization = nv_util
+        if nv_vram is not None:
+            vram = nv_vram
+        if nv_total is not None:
+            total_vram = nv_total
+        gpu_active = (
+            gpu_active
+            or (gpu_utilization is not None and gpu_utilization > 0)
+            or vram > 0.01
+        )
 
     vm = psutil.virtual_memory()
     cpu_frequency = psutil.cpu_freq()

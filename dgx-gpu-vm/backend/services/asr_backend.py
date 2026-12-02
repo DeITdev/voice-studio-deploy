@@ -28,7 +28,9 @@ import inspect
 import ipaddress
 import logging
 import os
+import platform
 import re
+import sys
 import contextlib
 import contextvars
 import threading
@@ -3064,6 +3066,17 @@ def _auto_detect() -> str:
     # pytorch-whisper is a pure transformers pipeline riding torch itself,
     # so it genuinely uses the HIP GPU there.
     if _rocm_torch() and _cuda_reported_available() and _probe_available(PyTorchWhisperBackend):
+        return "pytorch-whisper"
+    # Linux aarch64 CUDA hosts (e.g. NVIDIA DGX Spark GB10 / GH200) have no
+    # official cuDNN 8 wheel for CTranslate2; prefer PyTorch-native Whisper so
+    # STT stays GPU-accelerated out of the box instead of crashing or falling
+    # back to CPU under WhisperX.
+    if (
+        sys.platform.startswith("linux")
+        and platform.machine().lower() in ("aarch64", "arm64")
+        and _cuda_reported_available()
+        and _probe_available(PyTorchWhisperBackend)
+    ):
         return "pytorch-whisper"
     if _probe_available(WhisperXBackend):
         return "whisperx"
