@@ -113,7 +113,7 @@ RUN set -e; \
     uv pip install --python "$(command -v python3)" --no-cache \
         --constraint "$CONSTRAINTS_FILE" \
         --override deploy/uv-overrides.txt \
-        lhotse onnx fiddle datasets \
+        lhotse onnx fiddle datasets wrapt tensorboard g2p_en kaldi-python-io optuna cytoolz cloudpickle \
         ruamel.yaml wget text-unidecode editdistance jiwer inflect \
         sacrebleu sacremoses marshmallow sentencepiece sox braceexpand
 
@@ -123,6 +123,7 @@ RUN set -e; \
     mkdir -p /opt/voicestudio-engines/cosyvoice/CosyVoice \
              /opt/voicestudio-engines/dots-tts/dots.tts \
              /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS \
+             /opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano \
              /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS \
              /opt/voicestudio-engines/indextts2/index-tts; \
     # 1. CosyVoice (in-process via .pth)
@@ -139,6 +140,7 @@ RUN set -e; \
         -e /opt/voicestudio-engines/dots-tts/dots.tts; \
     uv pip install --python /opt/voicestudio-engines/dots-tts/dots.tts/.venv/bin/python --no-cache --no-deps \
         "transformers==4.57.6"; \
+    printf "dots_tts.runtime\n" > /opt/voicestudio-engines/dots-tts/dots.tts/.voicestudio_install_complete; \
     # 3. moss-tts-v15 (isolated transformers==5.0.0, inherits system CUDA PyTorch)
     curl -fsSL https://github.com/OpenMOSS/MOSS-TTS/archive/refs/heads/main.tar.gz \
         | tar -xz --strip-components=1 -C /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS; \
@@ -147,21 +149,90 @@ RUN set -e; \
         -e /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS; \
     uv pip install --python /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv/bin/python --no-cache --no-deps \
         "transformers==5.0.0"; \
-    # 4. confucius4-tts (inherits system CUDA PyTorch)
+    printf "transformers\n" > /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.voicestudio_install_complete; \
+    # 4. moss-tts-nano (pinned reviewed commit with moss_tts_nano_runtime; isolated transformers==4.57.1)
+    curl -fsSL https://github.com/OpenMOSS/MOSS-TTS-Nano/archive/8b7bcc9341b3b4ef3a3a58ba1338a7d85ff133eb.tar.gz \
+        | tar -xz --strip-components=1 -C /opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano; \
+    uv venv --python "$(command -v python3)" --system-site-packages /opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano/.venv; \
+    uv pip install --python /opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano/.venv/bin/python --no-cache --no-deps \
+        -e /opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano; \
+    uv pip install --python /opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano/.venv/bin/python --no-cache --no-deps \
+        "transformers==4.57.1"; \
+    printf "moss_tts_nano_runtime\naudio-backend-v1\n" > /opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano/.voicestudio_install_complete; \
+    # 5. confucius4-tts (inherits system CUDA PyTorch)
     curl -fsSL https://github.com/netease-youdao/Confucius4-TTS/archive/refs/heads/main.tar.gz \
         | tar -xz --strip-components=1 -C /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS; \
     uv venv --python "$(command -v python3)" --system-site-packages /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS/.venv; \
-    # 5. indextts2 (venv + .pth to avoid requires-python<3.12 metadata error; skips 6 GB weights)
+    printf "confuciustts\n" > /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS/.voicestudio_install_complete; \
+    # 6. indextts2 (venv + .pth to avoid requires-python<3.12 metadata error; skips 6 GB weights)
     curl -fsSL https://github.com/index-tts/index-tts/archive/refs/heads/main.tar.gz \
         | tar -xz --strip-components=1 -C /opt/voicestudio-engines/indextts2/index-tts; \
     uv venv --python "$(command -v python3)" --system-site-packages /opt/voicestudio-engines/indextts2/index-tts/.venv; \
     INDEXTTS_SITE="$(/opt/voicestudio-engines/indextts2/index-tts/.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"; \
-    printf "/opt/voicestudio-engines/indextts2/index-tts\n" > "${INDEXTTS_SITE}/indextts_local.pth"
+    printf "/opt/voicestudio-engines/indextts2/index-tts\n" > "${INDEXTTS_SITE}/indextts_local.pth"; \
+    printf "indextts.infer_v2_5\n" > /opt/voicestudio-engines/indextts2/index-tts/.voicestudio_install_complete
 
 ENV OMNIVOICE_DOTS_TTS_DIR=/opt/voicestudio-engines/dots-tts/dots.tts \
     OMNIVOICE_MOSS_TTS_V15_DIR=/opt/voicestudio-engines/moss-tts-v15/MOSS-TTS \
+    OMNIVOICE_MOSS_TTS_NANO_DIR=/opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano \
     OMNIVOICE_CONFUCIUS4_TTS_DIR=/opt/voicestudio-engines/confucius4-tts/Confucius4-TTS \
     OMNIVOICE_INDEXTTS_DIR=/opt/voicestudio-engines/indextts2/index-tts
+
+# Compat patch: lightning>=2.6.6 removed the deprecated NeptuneLogger that nemo-toolkit
+# still imports unconditionally in nemo/utils/exp_manager.py. Keep lightning>=2.6.6
+# (security floor for pyannote-audio) and make NeptuneLogger optional for NeMo ASR.
+RUN python3 -c "import importlib.util, pathlib; \
+    spec = importlib.util.find_spec('nemo.utils.exp_manager'); \
+    assert spec and spec.origin, 'nemo.utils.exp_manager not found'; \
+    p = pathlib.Path(spec.origin); \
+    src = p.read_text(encoding='utf-8'); \
+    old = 'from lightning.pytorch.loggers import MLFlowLogger, NeptuneLogger, TensorBoardLogger, WandbLogger'; \
+    new = 'from lightning.pytorch.loggers import MLFlowLogger, TensorBoardLogger, WandbLogger\ntry:\n    from lightning.pytorch.loggers import NeptuneLogger\nexcept ImportError:\n    NeptuneLogger = None'; \
+    assert old in src, 'expected NeptuneLogger import not found'; \
+    p.write_text(src.replace(old, new, 1), encoding='utf-8'); \
+    print('Patched nemo.utils.exp_manager for lightning>=2.6.6')"
+
+# Remaining lightweight NeMo ASR runtime imports (IPython/mediapy/resampy/pyloudnorm)
+RUN CONSTRAINTS_FILE="deploy/torch-constraints.txt"; \
+    if [ "$(uname -m)" = "aarch64" ]; then CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; fi; \
+    uv pip install --python "$(command -v python3)" --no-cache \
+        --constraint "$CONSTRAINTS_FILE" \
+        --override deploy/uv-overrides.txt \
+        ipython pyloudnorm resampy mediapy
+
+# Pin matching tokenizers / huggingface-hub / lightweight sidecar deps inside the isolated
+# transformers<5.10 sidecar venvs so --system-site-packages stays isolated from system transformers==5.26+.
+RUN set -e; \
+    uv pip install --python /opt/voicestudio-engines/dots-tts/dots.tts/.venv/bin/python --no-cache --no-deps \
+        "tokenizers==0.22.2" "huggingface-hub==0.36.0" "kernels==0.9.0"; \
+    uv pip install --python /opt/voicestudio-engines/dots-tts/dots.tts/.venv/bin/python --no-cache \
+        loguru "langcodes[data]" lingua-language-detector wetext; \
+    uv pip install --python /opt/voicestudio-engines/dots-tts/dots.tts/.venv/bin/python --no-cache --no-deps \
+        torchdiffeq; \
+    python3 -c "import pathlib; \
+        p = pathlib.Path('/opt/voicestudio-engines/dots-tts/dots.tts/src/dots_tts/utils/text.py'); \
+        src = p.read_text(encoding='utf-8'); \
+        old = 'from tn.chinese.normalizer import Normalizer as ZhNormalizer\nfrom tn.english.normalizer import Normalizer as EnNormalizer'; \
+        new = 'try:\n    from tn.chinese.normalizer import Normalizer as ZhNormalizer\n    from tn.english.normalizer import Normalizer as EnNormalizer\nexcept ImportError:\n    from wetext import Normalizer as _WetextNormalizer\n    ZhNormalizer = lambda: _WetextNormalizer(lang=\"zh\")\n    EnNormalizer = lambda: _WetextNormalizer(lang=\"en\")'; \
+        assert old in src; \
+        p.write_text(src.replace(old, new, 1), encoding='utf-8')"; \
+    uv pip install --python /opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano/.venv/bin/python --no-cache --no-deps \
+        "tokenizers==0.22.2" "huggingface-hub==0.36.0" "kernels==0.9.0"; \
+    uv pip install --python /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv/bin/python --no-cache --no-deps \
+        "tokenizers==0.22.2" "huggingface-hub>=1.3.0,<2.0"; \
+    uv pip install --python /opt/voicestudio-engines/indextts2/index-tts/.venv/bin/python --no-cache --no-deps \
+        "transformers==4.52.1" "tokenizers==0.21.4" "huggingface-hub==0.36.0" "kernels==0.9.0" \
+        cn2an munch json5 textstat ffmpeg-python descript-audiotools fugashi unidic-lite
+
+# Guard: verify all pre-installed ASR/TTS packages and sidecar venvs import cleanly without downloading model weights
+RUN python3 -c "import whisperx, faster_whisper, nemo.collections.asr, funasr, moonshine_voice, sherpa_onnx, supertonic, pocket_tts, voxcpm; \
+    from cosyvoice.cli.cosyvoice import AutoModel; \
+    print('ALL_IN_PROCESS_ENGINES_IMPORT_OK')" && \
+    /opt/voicestudio-engines/dots-tts/dots.tts/.venv/bin/python -c "import dots_tts.runtime, transformers; print('DOTS_TTS_VENV_OK', transformers.__version__)" && \
+    /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv/bin/python -c "import transformers; print('MOSS_V15_VENV_OK', transformers.__version__)" && \
+    /opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano/.venv/bin/python -c \
+    "import sys; sys.path.insert(0, '/opt/voicestudio-engines/moss-tts-nano/MOSS-TTS-Nano'); import moss_tts_nano_runtime; print('MOSS_TTS_NANO_IMPORT_OK')" && \
+    /opt/voicestudio-engines/indextts2/index-tts/.venv/bin/python -c "import indextts.infer_v2_5, transformers; print('INDEXTTS2_VENV_OK', transformers.__version__)"
 
 # Guard: verify security overrides from deploy/uv-overrides.txt
 RUN python3 -c "from importlib.metadata import version; from packaging.requirements import Requirement; \

@@ -33,6 +33,7 @@ EXPECTED_TTS_ENGINES = [
     "cosyvoice",
     "dots-tts",
     "moss-tts-v15",
+    "moss-tts-nano",
     "confucius4-tts",
     "indextts2",
 ]
@@ -41,6 +42,7 @@ EXPECTED_ASR_ENGINES = [
     "pytorch-whisper",
     "whisperx",
     "faster-whisper",
+    "faster-whisper-isolated",
     "sherpa-onnx-asr",
     "moonshine",
     "funasr",
@@ -165,6 +167,25 @@ def _configure_zero_weight_runtime(base_url: str, api_key: str) -> None:
         )
         print(f"license accept {eid}: HTTP {code} {body}")
 
+    # Accept model licences required for subprocess Test engine checks (no downloads triggered)
+    m_code, m_body = _api_request(base_url, "/models", api_key=api_key)
+    if m_code == 200 and isinstance(m_body, dict):
+        for model in m_body.get("models", []):
+            la = model.get("license_acceptance") or {}
+            if la.get("required") and not la.get("accepted") and la.get("fingerprint"):
+                a_code, _ = _api_request(
+                    base_url,
+                    "/models/licenses/accept",
+                    method="POST",
+                    payload={
+                        "repo_id": model["repo_id"],
+                        "fingerprint": la["fingerprint"],
+                        "accepted": True,
+                    },
+                    api_key=api_key,
+                )
+                print(f"model licence accept {model['repo_id']}: HTTP {a_code}")
+
     code, asr_info = _api_request(base_url, "/engines/asr", api_key=api_key)
     if code == 200 and isinstance(asr_info, dict):
         backends = {b["id"]: b for b in asr_info.get("backends", []) if isinstance(b, dict)}
@@ -199,6 +220,8 @@ def _test_engine_family(
     api_key: str,
     family: str,
     expected_ids: list[str],
+    *,
+    auto_accept_licences: bool = True,
 ) -> bool:
     print(f"\n=== 4. Test Engine Sweep ({family.upper()}) — No Weight Downloads ===")
     code, listing = _api_request(base_url, f"/engines/{family}", api_key=api_key)
@@ -219,9 +242,38 @@ def _test_engine_family(
             api_key=api_key,
             timeout=90.0,
         )
+        if (
+            auto_accept_licences
+            and h_code == 403
+            and isinstance(h_body, dict)
+            and isinstance(h_body.get("detail"), dict)
+            and h_body["detail"].get("code") == "model_licence_required"
+        ):
+            for model in h_body["detail"].get("models", []):
+                if model.get("repo_id") and model.get("fingerprint"):
+                    a_code, _ = _api_request(
+                        base_url,
+                        "/models/licenses/accept",
+                        method="POST",
+                        payload={
+                            "repo_id": model["repo_id"],
+                            "fingerprint": model["fingerprint"],
+                            "accepted": True,
+                        },
+                        api_key=api_key,
+                    )
+                    print(f"accepted sidecar licence {model['repo_id']}: HTTP {a_code}")
+            h_code, h_body = _api_request(
+                base_url,
+                f"/engines/{eid}/health",
+                api_key=api_key,
+                timeout=90.0,
+            )
         health_ok = h_code == 200 and isinstance(h_body, dict) and bool(h_body.get("ok"))
-        latency = f"{h_body.get('latency_ms', 0.0):.0f}ms" if isinstance(h_body, dict) else "-"
+        latency = f"{h_body.get('latency_ms', 0.0):.0f}ms" if isinstance(h_body, dict) and "latency_ms" in h_body else "-"
         msg = h_body.get("message", "") if isinstance(h_body, dict) else str(h_body)
+        if not msg and isinstance(h_body, dict) and "detail" in h_body:
+            msg = str(h_body["detail"])
         status = "PASS" if (avail and health_ok) else "FAIL"
         if status != "PASS":
             all_ok = False
@@ -248,8 +300,8 @@ def main() -> int:
     telemetry_ok = _check_backend_telemetry(args.base_url, args.api_key)
     if not args.no_configure:
         _configure_zero_weight_runtime(args.base_url, args.api_key)
-    tts_ok = _test_engine_family(args.base_url, args.api_key, "tts", EXPECTED_TTS_ENGINES)
-    asr_ok = _test_engine_family(args.base_url, args.api_key, "asr", EXPECTED_ASR_ENGINES)
+    tts_ok = _test_engine_family(args.base_url, args.api_key, "tts", EXPECTED_TTS_ENGINES, auto_accept_licences=not args.no_configure)
+    asr_ok = _test_engine_family(args.base_url, args.api_key, "asr", EXPECTED_ASR_ENGINES, auto_accept_licences=not args.no_configure)
 
     overall = cuda_ok and telemetry_ok and tts_ok and asr_ok
     print("\n=== Summary ===")

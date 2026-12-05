@@ -182,17 +182,47 @@ def origin_allowed(connection) -> bool:
     return presented == _destination_origin(connection) or presented in configured_allowed_origins()
 
 
+def _referer_origin_allowed(connection) -> bool:
+    headers = getattr(connection, "headers", None) or {}
+    referer = headers.get("referer", "") if hasattr(headers, "get") else ""
+    if not referer:
+        return False
+    try:
+        parsed = urlsplit(referer)
+        if not parsed.scheme or not parsed.hostname:
+            return False
+        port_part = f":{parsed.port}" if parsed.port else ""
+        presented = _origin_tuple(f"{parsed.scheme}://{parsed.hostname}{port_part}")
+    except (TypeError, ValueError):
+        return False
+    if presented is None:
+        return False
+    return presented == _destination_origin(connection) or presented in configured_allowed_origins()
+
+
 def cookie_csrf_allowed(connection, *, side_effectful_get: bool = False) -> bool:
     headers = getattr(connection, "headers", None) or {}
     marker = headers.get(CSRF_HEADER, "") if hasattr(headers, "get") else ""
-    if marker != CSRF_VALUE or not origin_allowed(connection):
+    if marker != CSRF_VALUE:
         return False
     method = getattr(connection, "method", None)
     if method is None:
         scope = getattr(connection, "scope", None)
         method = scope.get("method", "GET") if isinstance(scope, dict) else "GET"
     method = str(method).upper()
+    has_origin = bool(headers.get("origin", "") if hasattr(headers, "get") else "")
     if side_effectful_get or method in SAFE_HTTP_METHODS:
-        fetch_site = headers.get("sec-fetch-site", "") if hasattr(headers, "get") else ""
-        return fetch_site == "same-origin"
-    return True
+        # Browsers omit the `Origin` header on same-origin GET requests (such as
+        # GET /engines/{id}/health for "Test engine"). Require exact-Origin check
+        # when Origin IS present; otherwise accept browser-enforced
+        # `Sec-Fetch-Site: same-origin` or a matching same-origin Referer
+        # alongside the custom X-VoiceStudio-CSRF header.
+        if has_origin and not origin_allowed(connection):
+            return False
+        fetch_site = (headers.get("sec-fetch-site", "") if hasattr(headers, "get") else "").strip().lower()
+        if fetch_site == "same-origin":
+            return True
+        if not fetch_site and (has_origin or _referer_origin_allowed(connection)):
+            return True
+        return False
+    return origin_allowed(connection)

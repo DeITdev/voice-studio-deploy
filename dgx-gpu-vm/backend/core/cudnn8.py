@@ -150,6 +150,15 @@ def _torch_wants_cudnn8() -> tuple[bool, str]:
             return False, "no CUDA device — CTranslate2 runs on CPU"
     except Exception as e:  # noqa: BLE001
         return False, f"CUDA probe failed ({type(e).__name__})"
+    # PyPI CTranslate2 wheels on linux/aarch64 (e.g. NVIDIA DGX Spark) are
+    # CPU-only (`get_cuda_device_count() == 0`) and never link or load cuDNN 8.
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() == 0:
+            return False, "CTranslate2 build has no CUDA backend — runs on CPU"
+    except Exception:  # noqa: BLE001 — fall through to normal cuDNN 8 check
+        pass
     return True, "CUDA device present"
 
 

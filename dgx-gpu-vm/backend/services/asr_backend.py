@@ -3020,6 +3020,15 @@ def _ctranslate2_cuda_ok() -> bool:
     # Availability checks are not a load-time guarantee: an already selected
     # or directly constructed adapter can bypass them. Missing cuDNN aborts
     # inside native CUDA code, so choose the supported CPU path before loading.
+    # Also verify CTranslate2 itself was built with CUDA support (PyPI aarch64
+    # wheels are CPU-only with get_cuda_device_count() == 0).
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() == 0:
+            return False
+    except Exception:  # noqa: BLE001
+        return False
     return (
         _cuda_reported_available()
         and not _rocm_torch()
