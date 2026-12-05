@@ -317,9 +317,9 @@ constraint-dependencies = [
     "torch==2.9.1 ; sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'arm64')",
     "torchaudio==2.9.1 ; sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'arm64')",
     "torchvision==0.24.1 ; sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'arm64')",
-    "torch==2.8.0 ; not (sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'arm64'))",
-    "torchaudio==2.8.0 ; not (sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'arm64'))",
-    "torchvision==0.23.0 ; not (sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'arm64'))",
+    "torch==2.8.0 ; sys_platform != 'linux' or (platform_machine != 'aarch64' and platform_machine != 'arm64')",
+    "torchaudio==2.8.0 ; sys_platform != 'linux' or (platform_machine != 'aarch64' and platform_machine != 'arm64')",
+    "torchvision==0.23.0 ; sys_platform != 'linux' or (platform_machine != 'aarch64' and platform_machine != 'arm64')",
 ]
 # gradio caps pillow below 13 (still in 6.30), but Pillow's security fixes for
 # the FlashPix/JPEG heap overflows and bundled libopenjp2 start at 13.0.0.

@@ -69,20 +69,32 @@ ENV UV_BREAK_SYSTEM_PACKAGES=1
 
 RUN python3 -m pip install --no-cache-dir uv
 
+# Rust toolchain (aarch64 only): `sphn` (pulled in by demucs) publishes no
+# linux/aarch64 wheel, so it must compile from source via maturin on DGX Spark.
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:$PATH
+RUN if [ "$(uname -m)" = "aarch64" ]; then \
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path \
+        && rustc --version && cargo --version; \
+    else \
+        echo "Rust toolchain skipped (arch=$(uname -m) has prebuilt wheels)"; \
+    fi
+
 COPY pyproject.toml uv.lock README.md ./
 COPY deploy/torch-constraints.txt ./deploy/torch-constraints.txt
 COPY deploy/torch-constraints-arm64.txt ./deploy/torch-constraints-arm64.txt
 COPY deploy/uv-overrides.txt ./deploy/uv-overrides.txt
 COPY omnivoice/ ./omnivoice/
 
+# The base layer's torch==2.9.1+cu130 already satisfies `torch==2.9.1`
+# (PEP 440 ignores the local +cu130 tag), so uv keeps it. Do NOT add the
+# PyTorch index here: with uv's first-index strategy it would shadow PyPI for
+# shared packages (e.g. importlib-metadata) and break resolution.
 RUN CONSTRAINTS_FILE="deploy/torch-constraints.txt"; \
-    EXTRA_IDX=""; \
-    if [ "$(uname -m)" = "aarch64" ]; then \
-        CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; \
-        EXTRA_IDX="--extra-index-url https://download.pytorch.org/whl/cu130"; \
-    fi; \
+    if [ "$(uname -m)" = "aarch64" ]; then CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; fi; \
     uv pip install --python "$(command -v python3)" --no-cache \
-        $EXTRA_IDX \
         --constraint "$CONSTRAINTS_FILE" \
         --override deploy/uv-overrides.txt .
 
@@ -90,13 +102,8 @@ RUN CONSTRAINTS_FILE="deploy/torch-constraints.txt"; \
 # All packages preserve the base PyTorch CUDA build via constraints / --no-deps.
 RUN set -e; \
     CONSTRAINTS_FILE="deploy/torch-constraints.txt"; \
-    EXTRA_IDX=""; \
-    if [ "$(uname -m)" = "aarch64" ]; then \
-        CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; \
-        EXTRA_IDX="--extra-index-url https://download.pytorch.org/whl/cu130"; \
-    fi; \
+    if [ "$(uname -m)" = "aarch64" ]; then CONSTRAINTS_FILE="deploy/torch-constraints-arm64.txt"; fi; \
     uv pip install --python "$(command -v python3)" --no-cache \
-        $EXTRA_IDX \
         --constraint "$CONSTRAINTS_FILE" \
         --override deploy/uv-overrides.txt \
         moonshine-voice funasr "supertonic==1.3.1" "pocket-tts==2.1.0"; \
@@ -104,7 +111,6 @@ RUN set -e; \
         "nemo-toolkit==2.2.1" "voxcpm>=2.0.3" \
         openai-whisper conformer hyperpyyaml wetextprocessing; \
     uv pip install --python "$(command -v python3)" --no-cache \
-        $EXTRA_IDX \
         --constraint "$CONSTRAINTS_FILE" \
         --override deploy/uv-overrides.txt \
         lhotse onnx fiddle datasets \
@@ -128,7 +134,7 @@ RUN set -e; \
     # 2. dots-tts (isolated transformers==4.57.6, inherits system CUDA PyTorch)
     curl -fsSL https://github.com/rednote-hilab/dots.tts/archive/refs/heads/main.tar.gz \
         | tar -xz --strip-components=1 -C /opt/voicestudio-engines/dots-tts/dots.tts; \
-    uv venv --system-site-packages /opt/voicestudio-engines/dots-tts/dots.tts/.venv; \
+    uv venv --python "$(command -v python3)" --system-site-packages /opt/voicestudio-engines/dots-tts/dots.tts/.venv; \
     uv pip install --python /opt/voicestudio-engines/dots-tts/dots.tts/.venv/bin/python --no-cache --no-deps \
         -e /opt/voicestudio-engines/dots-tts/dots.tts; \
     uv pip install --python /opt/voicestudio-engines/dots-tts/dots.tts/.venv/bin/python --no-cache --no-deps \
@@ -136,7 +142,7 @@ RUN set -e; \
     # 3. moss-tts-v15 (isolated transformers==5.0.0, inherits system CUDA PyTorch)
     curl -fsSL https://github.com/OpenMOSS/MOSS-TTS/archive/refs/heads/main.tar.gz \
         | tar -xz --strip-components=1 -C /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS; \
-    uv venv --system-site-packages /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv; \
+    uv venv --python "$(command -v python3)" --system-site-packages /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv; \
     uv pip install --python /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv/bin/python --no-cache --no-deps \
         -e /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS; \
     uv pip install --python /opt/voicestudio-engines/moss-tts-v15/MOSS-TTS/.venv/bin/python --no-cache --no-deps \
@@ -144,11 +150,11 @@ RUN set -e; \
     # 4. confucius4-tts (inherits system CUDA PyTorch)
     curl -fsSL https://github.com/netease-youdao/Confucius4-TTS/archive/refs/heads/main.tar.gz \
         | tar -xz --strip-components=1 -C /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS; \
-    uv venv --system-site-packages /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS/.venv; \
+    uv venv --python "$(command -v python3)" --system-site-packages /opt/voicestudio-engines/confucius4-tts/Confucius4-TTS/.venv; \
     # 5. indextts2 (venv + .pth to avoid requires-python<3.12 metadata error; skips 6 GB weights)
     curl -fsSL https://github.com/index-tts/index-tts/archive/refs/heads/main.tar.gz \
         | tar -xz --strip-components=1 -C /opt/voicestudio-engines/indextts2/index-tts; \
-    uv venv --system-site-packages /opt/voicestudio-engines/indextts2/index-tts/.venv; \
+    uv venv --python "$(command -v python3)" --system-site-packages /opt/voicestudio-engines/indextts2/index-tts/.venv; \
     INDEXTTS_SITE="$(/opt/voicestudio-engines/indextts2/index-tts/.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"; \
     printf "/opt/voicestudio-engines/indextts2/index-tts\n" > "${INDEXTTS_SITE}/indextts_local.pth"
 
@@ -171,6 +177,8 @@ RUN python3 -c "import os, torch, torchaudio, torchvision; \
     accel = torch.version.hip if flavor == 'rocm' else torch.version.cuda; \
     print(f'torch={torch.__version__} torchaudio={torchaudio.__version__} torchvision={torchvision.__version__} {flavor}={accel}'); \
     assert accel, f'base image {flavor} torch was clobbered (now {torch.__version__})'; \
+    import platform; \
+    assert platform.machine() != 'aarch64' or torch.__version__.endswith('+cu130'), f'aarch64 torch must stay the cu130 build for GB10 sm_121 (now {torch.__version__})'; \
     import torchvision.ops; torchvision.ops.nms; \
     print('torchvision C++ ops resolve against this torch')"
 
