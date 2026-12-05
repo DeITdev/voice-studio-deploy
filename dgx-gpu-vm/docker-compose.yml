@@ -8,18 +8,29 @@
 
 services:
   voicestudio-dgx-backend:
+    image: ${VOICESTUDIO_IMAGE:-deit21/voicestudio-dgx:arm64-cu130}
     build:
       context: .
       dockerfile: Dockerfile
       args:
         GPU_FLAVOR: ${GPU_FLAVOR:-cuda}
-    # Optional: instead of building from source, you can pull the official ARM64 CUDA image:
-    # image: ghcr.io/debpalash/voicestudio:stable-cuda-arm64
     container_name: voicestudio-dgx-backend
     restart: unless-stopped
 
-    # Shared memory / host IPC recommended for PyTorch CUDA on DGX systems
+    # Shared memory / host IPC + unlimited memlock recommended for PyTorch CUDA on DGX Spark
     ipc: host
+    ulimits:
+      memlock: -1
+
+    # Explicit NVIDIA device nodes so systemd cgroup v2 keeps them in DeviceAllow
+    # across host `systemctl daemon-reload` (e.g. apt/snapd/unattended-upgrades),
+    # preventing cudaErrorNotPermitted ("operation not permitted") on DGX OS.
+    # Kept alongside deploy.resources.reservations.devices (which mounts driver libs).
+    devices:
+      - /dev/nvidia0
+      - /dev/nvidiactl
+      - /dev/nvidia-uvm
+      - /dev/nvidia-uvm-tools
 
     ports:
       # Exposes the VoiceStudio API (port 3900) on the DGX VM so the Web UI VM can connect to it
@@ -53,6 +64,10 @@ services:
       - OMNIVOICE_ASR_BACKEND=${OMNIVOICE_ASR_BACKEND:-}
       # Optional: enable high-precision TF32/FP32 matmul on Blackwell GB10
       - TORCH_FLOAT32_MATMUL_PRECISION=${TORCH_FLOAT32_MATMUL_PRECISION:-high}
+      # Keep models + torch.compile CUDA graphs warm on the 121.7 GB DGX Spark (default 24h instead of 15m).
+      # Note: must be positive (0 would unload every 30s).
+      - OMNIVOICE_IDLE_TIMEOUT=${OMNIVOICE_IDLE_TIMEOUT_S:-86400}
+      - OMNIVOICE_IDLE_TIMEOUT_S=${OMNIVOICE_IDLE_TIMEOUT_S:-86400}
       # Optional: disable opt-in product analytics completely
       - OMNIVOICE_ANALYTICS_DISABLED=${OMNIVOICE_ANALYTICS_DISABLED:-1}
 
